@@ -2,207 +2,361 @@
  -------------------------------------------------------------------------
  Camera Input
  Copyright (C) 2020-2021 by Curtis Conard
- https://github.com/cconard96/glpi-camerainput-plugin
+ Copyright (C) 2026 MSF-OCB contributors
  -------------------------------------------------------------------------
- LICENSE
- This file is part of Camera Input.
- Camera Input is free software; you can redistribute it and/or modify
- it under the terms of the GNU General Public License as published by
- the Free Software Foundation; either version 2 of the License, or
- (at your option) any later version.
- Camera Input is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- GNU General Public License for more details.
- You should have received a copy of the GNU General Public License
- along with Camera Input. If not, see <http://www.gnu.org/licenses/>.
- --------------------------------------------------------------------------
 */
 
-/* global CFG_GLPI */
-/* global GLPI_PLUGINS_PATH */
+'use strict';
 
 window.GlpiPluginCameraInput = null;
 
 class CameraInput {
-
    constructor() {
-      this.possibleHooks = [
-         this.hookGlobalSearch,
-         this.hookPhysicalInventoryPlugin,
-         this.hookManualInventoryPlugin,
-         this.hookAssetAuditPlugin,
-         this.hookAssetForm,
-         this.hookSearch
-      ];
+      this.detector = null;
+      this.modal = null;
+      this.stream = null;
+      this.scanInProgress = false;
+      this.lastScanAt = 0;
+      this.observer = null;
+
+      this.handleVideoFrame = this.handleVideoFrame.bind(this);
+      this.handleMutations = this.handleMutations.bind(this);
+
       this.init();
    }
 
    checkSupport() {
-      return (typeof navigator.mediaDevices !== 'undefined' && typeof navigator.mediaDevices.getUserMedia !== 'undefined');
+      return Boolean(
+         window.isSecureContext
+         && navigator.mediaDevices
+         && typeof navigator.mediaDevices.getUserMedia === 'function'
+      );
+   }
+
+   initDetector() {
+      if (typeof window.BarcodeDetector === 'undefined') {
+         if (
+            typeof window.barcodeDetectorPolyfill === 'undefined'
+            || typeof window.barcodeDetectorPolyfill.BarcodeDetectorPolyfill === 'undefined'
+         ) {
+            throw new Error('Barcode detector is unavailable');
+         }
+         window.BarcodeDetector = window.barcodeDetectorPolyfill.BarcodeDetectorPolyfill;
+      }
+
+      this.detector = new window.BarcodeDetector();
    }
 
    initViewport() {
-      $(`<div id="camera-input-viewport" class="modal" role="dialog">
-         <div class="modal-dialog" role="dialog">
-            <div class="modal-body"><video autoplay muted preload="auto"></video></div>
-         </div>
-      </div>`).appendTo('main');
-      $('#camera-input-viewport').modal({
-         show: false
-      });
-      $('#camera-input-viewport').on('hide.bs.modal', () => {
-         // stop the video stream
-         const video = $('#camera-input-viewport video').get(0);
-         if (video.srcObject) {
-            video.srcObject.getTracks().forEach(track => track.stop());
-         }
+      if (document.getElementById('camera-input-viewport')) {
+         return;
+      }
+
+      const viewport = document.createElement('div');
+      viewport.id = 'camera-input-viewport';
+      viewport.className = 'modal fade';
+      viewport.tabIndex = -1;
+      viewport.setAttribute('aria-hidden', 'true');
+      viewport.setAttribute('aria-labelledby', 'camera-input-title');
+
+      viewport.innerHTML = `
+         <div class="modal-dialog modal-dialog-centered" role="document">
+            <div class="modal-content">
+               <div class="modal-header">
+                  <h2 class="modal-title fs-4" id="camera-input-title">Camera input</h2>
+                  <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+               </div>
+               <div class="modal-body p-0">
+                  <video autoplay muted playsinline preload="metadata"></video>
+                  <div class="camera-input-status visually-hidden" role="status" aria-live="polite"></div>
+               </div>
+            </div>
+         </div>`;
+
+      const target = document.querySelector('main') || document.body;
+      target.appendChild(viewport);
+
+      viewport.addEventListener('hidden.bs.modal', () => this.stopCamera());
+
+      if (window.bootstrap && window.bootstrap.Modal) {
+         this.modal = window.bootstrap.Modal.getOrCreateInstance(viewport, {
+            backdrop: true,
+            keyboard: true,
+         });
+      }
+   }
+
+   createCameraInputButton() {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'camera-input btn btn-outline-secondary';
+      button.title = 'Camera input';
+      button.setAttribute('aria-label', 'Scan a barcode or QR code with the camera');
+      button.innerHTML = '<i class="ti ti-camera" aria-hidden="true"></i>';
+      return button;
+   }
+
+   injectCameraInputButton(inputElement, container = null, autoSubmit = false, detectCallback = null) {
+      if (!(inputElement instanceof HTMLInputElement) || inputElement.disabled || inputElement.readOnly) {
+         return;
+      }
+
+      const owner = container instanceof HTMLElement ? container : inputElement.parentElement;
+      const inputKey = this.getInputKey(inputElement);
+      const alreadyInjected = owner
+         ? Array.from(owner.querySelectorAll('.camera-input')).some((button) => button.dataset.cameraFor === inputKey)
+         : false;
+
+      if (!owner || alreadyInjected) {
+         return;
+      }
+
+      const button = this.createCameraInputButton();
+      button.dataset.cameraFor = inputKey;
+      owner.appendChild(button);
+
+      button.addEventListener('click', async () => {
+         await this.startCamera(inputElement, owner, autoSubmit, detectCallback);
       });
    }
 
-   getCameraInputButton() {
-      return `
-         <button type="button" class="camera-input btn btn-outline-secondary" title="Camera search">
-             <i class="fas fa-camera fa-lg"></i>
-         </button>`
+   getInputKey(inputElement) {
+      if (!inputElement.dataset.cameraInputKey) {
+         inputElement.dataset.cameraInputKey = 'camera-' + Math.random().toString(36).slice(2);
+      }
+      return inputElement.dataset.cameraInputKey;
    }
 
-   injectCameraInputButton(input_element, container = undefined, auto_submit = false, detect_callback = undefined) {
-      if (input_element !== undefined && input_element.length > 0) {
-         if (container !== undefined) {
-            container.append(this.getCameraInputButton());
-         } else {
-            input_element.after(this.getCameraInputButton());
-            container = input_element.parent();
+   async startCamera(inputElement, container, autoSubmit, detectCallback) {
+      this.stopCamera();
+
+      try {
+         const constraints = {
+            audio: false,
+            video: {
+               facingMode: { ideal: 'environment' },
+               frameRate: { ideal: 10, max: 15 },
+               width: { ideal: 1280 },
+               height: { ideal: 720 },
+            },
+         };
+
+         this.stream = await navigator.mediaDevices.getUserMedia(constraints);
+         const video = document.querySelector('#camera-input-viewport video');
+         if (!(video instanceof HTMLVideoElement)) {
+            throw new Error('Camera viewport is unavailable');
          }
 
-         container.find('.camera-input').on('click', () => {
-            $('#camera-input-viewport').modal('show');
-            navigator.mediaDevices.getUserMedia({
-               audio: false,
-               video: {
-                  facingMode: "environment",
-                  frameRate: { ideal: 10, max: 15 },
-                  focusMode: ['continuous', 'auto']
+         video.srcObject = this.stream;
+         video.dataset.targetKey = this.getInputKey(inputElement);
+         video._cameraInputContext = { inputElement, container, autoSubmit, detectCallback };
+
+         await video.play();
+         this.showModal();
+         window.requestAnimationFrame(this.handleVideoFrame);
+      } catch (error) {
+         this.stopCamera();
+         this.showError(error);
+      }
+   }
+
+   showModal() {
+      const viewport = document.getElementById('camera-input-viewport');
+      if (!viewport) {
+         return;
+      }
+
+      if (this.modal) {
+         this.modal.show();
+         return;
+      }
+
+      // Compatibility fallback for older GLPI/Bootstrap integrations.
+      if (window.jQuery && typeof window.jQuery.fn.modal === 'function') {
+         window.jQuery(viewport).modal('show');
+      }
+   }
+
+   hideModal() {
+      const viewport = document.getElementById('camera-input-viewport');
+      if (!viewport) {
+         return;
+      }
+
+      if (this.modal) {
+         this.modal.hide();
+         return;
+      }
+
+      if (window.jQuery && typeof window.jQuery.fn.modal === 'function') {
+         window.jQuery(viewport).modal('hide');
+      }
+   }
+
+   async handleVideoFrame(timestamp) {
+      const video = document.querySelector('#camera-input-viewport video');
+      if (!(video instanceof HTMLVideoElement) || !this.stream || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+         if (this.stream) {
+            window.requestAnimationFrame(this.handleVideoFrame);
+         }
+         return;
+      }
+
+      // Limit decoder work and prevent concurrent WASM detections.
+      if (!this.scanInProgress && timestamp - this.lastScanAt >= 150) {
+         this.scanInProgress = true;
+         this.lastScanAt = timestamp;
+
+         try {
+            const barcodes = await this.detector.detect(video);
+            if (Array.isArray(barcodes) && barcodes.length > 0) {
+               const value = typeof barcodes[0].rawValue === 'string' ? barcodes[0].rawValue.trim() : '';
+               if (value !== '') {
+                  this.applyDetectedValue(video, value);
+                  return;
                }
-            }).then((stream) => {
-               const video = $('#camera-input-viewport video').get(0);
-               video.srcObject = stream;
-                // for each frame (or at least an intermittent check), try to detect a barcode with this.detector
-                video.addEventListener('timeupdate', () => {
-                    this.detector.detect(video).then((barcodes) => {
-                        if (barcodes.length > 0) {
-                           input_element.val(barcodes[0].rawValue);
-                           $('#camera-input-viewport').modal('hide');
-                           if (auto_submit) {
-                              container.find('button[type="submit"]').click();
-                           }
-
-                           if (detect_callback !== undefined) {
-                              detect_callback(data.codeResult.code);
-                           }
-                        }
-                    });
-                });
-            });
-         });
-      }
-   }
-
-   hookGlobalSearch(class_obj) {
-      const global_search = $('input[name="globalsearch"]');
-      class_obj.injectCameraInputButton(global_search, global_search.closest('.input-group'), true);
-   }
-
-   hookPhysicalInventoryPlugin(class_obj) {
-      if (window.location.href.indexOf('/physicalinv/front') > -1) {
-         const physinv_search = $('main form').first();
-         class_obj.injectCameraInputButton(physinv_search.find('input[name="searchnumber"]'), undefined, true);
-      }
-   }
-
-   hookManualInventoryPlugin(class_obj) {
-      if (window.location.href.indexOf('/manualinventory/front') > -1) {
-         const maninv_search = $('.ic-table').first();
-         class_obj.injectCameraInputButton(maninv_search.find('input[name="serial_number"]'), undefined, true);
-         class_obj.injectCameraInputButton(maninv_search.find('input[name="otherserial"]'), undefined, true);
-      }
-   }
-
-   hookAssetAuditPlugin(class_obj) {
-      if (window.location.href.indexOf('/assetaudit/front') > -1) {
-         const assetaudit_search = $('main form').first();
-         class_obj.injectCameraInputButton(assetaudit_search.find('input[name="search_criteria"]'), undefined, true);
-      }
-   }
-
-   hookAssetForm(class_obj, fields = ['serial', 'otherserial', 'uuid']) {
-      // Can't test the URL because there isn't a single endpoint for assets
-      // We can check for a form named "asset_form" instead which should cover all use cases
-      // However, since it is loaded over AJAX we have to use an AJAX listener for all common.tabs.php URLs and then try injecting the camera button
-
-      $(document).ajaxComplete((event, xhr, settings) => {
-         if (settings.url.indexOf('common.tabs.php') > -1) {
-            const asset_form = $('form[name="asset_form"]');
-            // ignore if the form already has at least one camera button
-            if (asset_form.find('.camera-input').length > 0) {
-               return
             }
-            if (asset_form.length > 0) {
-               // Check the existence of each field and then hook into it
-               fields.forEach((field) => {
-                  class_obj.injectCameraInputButton(asset_form.find(`input[name="${field}"]`), undefined, false);
-               });
+         } catch (error) {
+            // A transient frame decoding error should not terminate the stream.
+            console.debug('Camera Input: frame decoding failed', error);
+         } finally {
+            this.scanInProgress = false;
+         }
+      }
+
+      if (this.stream) {
+         window.requestAnimationFrame(this.handleVideoFrame);
+      }
+   }
+
+   applyDetectedValue(video, value) {
+      const context = video._cameraInputContext;
+      if (!context || !(context.inputElement instanceof HTMLInputElement)) {
+         return;
+      }
+
+      context.inputElement.value = value;
+      context.inputElement.dispatchEvent(new Event('input', { bubbles: true }));
+      context.inputElement.dispatchEvent(new Event('change', { bubbles: true }));
+
+      this.hideModal();
+
+      if (typeof context.detectCallback === 'function') {
+         context.detectCallback(value);
+      }
+
+      if (context.autoSubmit) {
+         const form = context.inputElement.closest('form');
+         if (form) {
+            if (typeof form.requestSubmit === 'function') {
+               form.requestSubmit();
+            } else {
+               form.submit();
             }
          }
+      }
+   }
+
+   stopCamera() {
+      if (this.stream) {
+         this.stream.getTracks().forEach((track) => track.stop());
+         this.stream = null;
+      }
+
+      const video = document.querySelector('#camera-input-viewport video');
+      if (video instanceof HTMLVideoElement) {
+         video.pause();
+         video.srcObject = null;
+         delete video._cameraInputContext;
+      }
+
+      this.scanInProgress = false;
+   }
+
+   showError(error) {
+      const message = error && error.name === 'NotAllowedError'
+         ? 'Camera access was denied. Check the browser permission for this site.'
+         : 'Unable to start the camera. HTTPS and a compatible browser are required.';
+
+      console.warn('Camera Input:', error);
+
+      if (window.glpi_toast_error && typeof window.glpi_toast_error === 'function') {
+         window.glpi_toast_error(message);
+      } else {
+         window.alert(message);
+      }
+   }
+
+   hookGlobalSearch(root = document) {
+      root.querySelectorAll('input[name="globalsearch"], input[data-glpi-global-search]').forEach((input) => {
+         const container = input.closest('.input-group') || input.parentElement;
+         this.injectCameraInputButton(input, container, true);
       });
    }
 
-   hookSearch(class_obj) {
-      const search_field_rows = $('.search-form > div:first-of-type > .list-group .list-group-item > .row');
-      const current_criteria = search_field_rows.find('div[data-fieldname="criteria"]');
+   hookKnownPlugins(root = document) {
+      const path = window.location.pathname;
+      const definitions = [
+         ['/physicalinv/front', 'input[name="searchnumber"]'],
+         ['/manualinventory/front', 'input[name="serial_number"], input[name="otherserial"]'],
+         ['/assetaudit/front', 'input[name="search_criteria"]'],
+      ];
 
-      // For each current criteria field, add a camera button on child text inputs
-      current_criteria.each((index, element) => {
-         const current_criteria_field = $(element);
-         const current_criteria_input = current_criteria_field.find('input[type="text"]');
-         current_criteria_input.parent().addClass('d-flex');
-         class_obj.injectCameraInputButton(current_criteria_input, undefined, false);
+      definitions.forEach(([pathFragment, selector]) => {
+         if (!path.includes(pathFragment)) {
+            return;
+         }
+         root.querySelectorAll(selector).forEach((input) => this.injectCameraInputButton(input, null, true));
       });
+   }
 
-      //Listen for display_criteria ajaxcomplete
-      $(document).ajaxComplete((event, xhr, settings) => {
-         const watched_actions = ['display_criteria', 'display_searchoption_value'];
+   hookAssetForms(root = document) {
+      const forms = root.matches && root.matches('form') ? [root] : root.querySelectorAll('form');
+      forms.forEach((form) => {
+         form.querySelectorAll('input[name="serial"], input[name="otherserial"], input[name="uuid"]').forEach((input) => {
+            this.injectCameraInputButton(input);
+         });
+      });
+   }
 
-         // Check if the ajax request is for a display_criteria or display_searchoption_value
-         let wanted_action = false;
-         watched_actions.forEach((action) => {
-            if (settings.data !== undefined && settings.data.includes(`action=${action}`)) {
-               wanted_action = true;
+   hookSearchCriteria(root = document) {
+      root.querySelectorAll(
+         '.search-form div[data-fieldname="criteria"] input[type="text"], '
+         + 'form[data-search-form] input[type="text"][name*="criteria"]'
+      ).forEach((input) => {
+         if (input.parentElement) {
+            input.parentElement.classList.add('d-flex', 'gap-1');
+         }
+         this.injectCameraInputButton(input);
+      });
+   }
+
+   scanRoot(root = document) {
+      if (!(root instanceof Document) && !(root instanceof Element)) {
+         return;
+      }
+
+      this.hookGlobalSearch(root);
+      this.hookKnownPlugins(root);
+      this.hookAssetForms(root);
+      this.hookSearchCriteria(root);
+   }
+
+   handleMutations(mutations) {
+      mutations.forEach((mutation) => {
+         mutation.addedNodes.forEach((node) => {
+            if (node instanceof Element) {
+               this.scanRoot(node);
             }
          });
+      });
+   }
 
-         if (settings.url.indexOf('search.php') > -1 && settings.data !== undefined && settings.data.includes(`action=display_criteria`)) {
-            try {
-               const new_criteria_id = $(xhr.responseText).attr('id');
-               const current_criteria_input = $(`#${new_criteria_id}`).find('div[data-fieldname="criteria"] input[type="text"]');
-               current_criteria_input.parent().addClass('d-flex');
-               class_obj.injectCameraInputButton(current_criteria_input, undefined, false);
-            } catch (e) {
-               console.log(e);
-            }
-         }
-
-         if (settings.url.indexOf('search.php') > -1 && settings.data !== undefined && settings.data.includes(`action=display_searchoption_value`)) {
-            try {
-               const new_criteria_name = $(xhr.responseText).attr('name');
-               const current_criteria_input = $(`input[name="${new_criteria_name}"][type="text"]`);
-               current_criteria_input.parent().addClass('d-flex');
-               class_obj.injectCameraInputButton(current_criteria_input, undefined, false);
-            } catch (e) {
-               console.log(e);
-            }
-         }
+   initObserver() {
+      this.observer = new MutationObserver(this.handleMutations);
+      this.observer.observe(document.body, {
+         childList: true,
+         subtree: true,
       });
    }
 
@@ -212,21 +366,18 @@ class CameraInput {
       }
 
       try {
-         window['BarcodeDetector'].getSupportedFormats();
-      } catch {
-         window['BarcodeDetector'] = barcodeDetectorPolyfill.BarcodeDetectorPolyfill;
+         this.initDetector();
+         this.initViewport();
+         this.scanRoot(document);
+         this.initObserver();
+      } catch (error) {
+         console.warn('Camera Input initialization failed:', error);
       }
-
-      this.detector = new BarcodeDetector();
-
-      this.initViewport();
-
-      $.each(this.possibleHooks, (i, func) => {
-         func(this);
-      });
    }
 }
 
-$(document).on('ready', () => {
-   window.GlpiPluginCameraInput = new CameraInput();
+document.addEventListener('DOMContentLoaded', () => {
+   if (!window.GlpiPluginCameraInput) {
+      window.GlpiPluginCameraInput = new CameraInput();
+   }
 });

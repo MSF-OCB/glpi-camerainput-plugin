@@ -3,7 +3,7 @@
  -------------------------------------------------------------------------
  Camera Input
  Copyright (C) 2020-2021 by Curtis Conard
- https://github.com/cconard96/glpi-camerainput-plugin
+ Copyright (C) 2026 MSF-OCB contributors
  -------------------------------------------------------------------------
  LICENSE
  This file is part of Camera Input.
@@ -11,24 +11,21 @@
  it under the terms of the GNU General Public License as published by
  the Free Software Foundation; either version 2 of the License, or
  (at your option) any later version.
- Camera Input is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- GNU General Public License for more details.
- You should have received a copy of the GNU General Public License
- along with Camera Input. If not, see <http://www.gnu.org/licenses/>.
  --------------------------------------------------------------------------
 */
 
-function plugin_camerainput_install()
+declare(strict_types=1);
+
+function plugin_camerainput_install(): bool
 {
-	$migration = new PluginCamerainputMigration(PLUGIN_CAMERAINPUT_VERSION);
-	$migration->applyMigrations();
-	return true;
+    $migration = new PluginCamerainputMigration(PLUGIN_CAMERAINPUT_VERSION);
+    $migration->applyMigrations();
+
+    return true;
 }
 
-function plugin_camerainput_uninstall()
+function plugin_camerainput_uninstall(): bool
 {
-	return true;
+    // The plugin does not persist business data or create database tables.
+    return true;
 }
-

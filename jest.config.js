@@ -1,9 +1,8 @@
+'use strict';
+
 module.exports = {
-   setupFilesAfterEnv: [],
-   setupFiles: ['<rootDir>/tests/js/bootstrap.js'],
-   transform: {
-      '^.+\\.js$': 'babel-jest',
-   },
+   clearMocks: true,
+   setupFilesAfterEnv: ['<rootDir>/tests/js/bootstrap.js'],
    testEnvironment: 'jsdom',
-   slowTestThreshold: 10,
+   testMatch: ['<rootDir>/tests/js/**/*.test.js'],
 };

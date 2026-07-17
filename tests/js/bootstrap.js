@@ -1,22 +1,44 @@
+'use strict';
+
 window.$ = window.jQuery = require('jquery');
+window.isSecureContext = true;
+window.alert = jest.fn();
+window.requestAnimationFrame = jest.fn();
 
-// Set faux CFG_GLPI variable. We cannot get the real values since they are set inline in PHP.
-window.CFG_GLPI = {
-   root_doc: '/'
+Object.defineProperty(window.HTMLMediaElement.prototype, 'play', {
+   configurable: true,
+   value: jest.fn().mockResolvedValue(undefined),
+});
+Object.defineProperty(window.HTMLMediaElement.prototype, 'pause', {
+   configurable: true,
+   value: jest.fn(),
+});
+
+const stop = jest.fn();
+const stream = {
+   getTracks: () => [{ stop }],
 };
-window.GLPI_PLUGINS_PATH = {
-   workflows: 'plugins/camerainput'
-}
 
-
-// Mock user media
-const mockGetUserMedia = jest.fn(async () => {
-   return new Promise(resolve => {
-      resolve();
-   });
-})
 Object.defineProperty(global.navigator, 'mediaDevices', {
+   configurable: true,
    value: {
-      getUserMedia: mockGetUserMedia,
+      getUserMedia: jest.fn().mockResolvedValue(stream),
    },
-})
+});
+
+window.BarcodeDetector = class BarcodeDetector {
+   detect() {
+      return Promise.resolve([]);
+   }
+};
+
+window.bootstrap = {
+   Modal: {
+      getOrCreateInstance: jest.fn(() => ({
+         show: jest.fn(),
+         hide: jest.fn(),
+      })),
+   },
+};
+
+global.__cameraInputTest = { stop, stream };

@@ -1,20 +1,41 @@
 {
-  "repositories": [
+  "name": "cconard96/glpi-camerainput-plugin",
+  "description": "Camera-based barcode and QR code input for GLPI fields.",
+  "type": "glpi-plugin",
+  "license": "GPL-2.0-or-later",
+  "homepage": "https://github.com/cconard96/glpi-camerainput-plugin",
+  "keywords": [
+    "barcode",
+    "camera",
+    "glpi",
+    "inventory",
+    "qrcode"
+  ],
+  "authors": [
     {
-      "type": "vcs",
-      "url": "https://github.com/cconard96/tools"
+      "name": "Curtis Conard"
+    },
+    {
+      "name": "MSF-OCB contributors"
     }
   ],
+  "support": {
+    "issues": "https://github.com/cconard96/glpi-camerainput-plugin/issues",
+    "source": "https://github.com/cconard96/glpi-camerainput-plugin"
+  },
   "require": {
-    "php": "^7.4"
+    "php": "^8.2"
   },
   "require-dev": {
-    "glpi-project/tools": "dev-debug/master"
+    "glpi-project/tools": "^0.11"
   },
   "config": {
+    "allow-plugins": {
+      "phpstan/extension-installer": true
+    },
     "optimize-autoloader": true,
     "platform": {
-      "php": "7.4.0"
+      "php": "8.2.0"
     },
     "sort-packages": true
   }
