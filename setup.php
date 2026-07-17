@@ -56,7 +56,7 @@ function plugin_version_camerainput(): array
         'version'      => PLUGIN_CAMERAINPUT_VERSION,
         'author'       => 'Curtis Conard; MSF-OCB contributors',
         'license'      => 'GPLv2+',
-        'homepage'     => 'https://github.com/cconard96/glpi-camerainput-plugin',
+        'homepage'     => 'https://github.com/MSF-OCB/glpi-camerainput-plugin',
         'requirements' => [
             'glpi' => [
                 'min' => PLUGIN_CAMERAINPUT_MIN_GLPI,
